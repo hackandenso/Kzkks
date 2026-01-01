@@ -1,0 +1,647 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local localPlayer = Players.LocalPlayer
+local playerGui = localPlayer:WaitForChild("PlayerGui")
+local aiGui = nil
+local falhsEncontradas = {}
+
+print("✅ IA Explorador de Falhas carregada!")
+
+-- ===== TIPOS DE FALHAS CONHECIDAS =====
+local tiposFalhas = {
+    ["ClientSide"] = {
+        nome = "🔴 CLIENT-SIDE (Falha Crítica)",
+        descricao = "Código executado no cliente sem verificação do servidor",
+        riscoUso = "🔴 CRÍTICO - Muito fácil de detectar",
+        exemplos = {
+            "Money modificado direto no client",
+            "Health modificado sem servidor validar",
+            "Stats aumentados no client",
+        }
+    },
+    ["NoValidation"] = {
+        nome = "🟠 SEM VALIDAÇÃO (Falha Grave)",
+        descricao = "Servidor aceita valores sem verificar se são possíveis",
+        riscoUso = "🟡 ALTO - Possível detectar padrão",
+        exemplos = {
+            "Servidor aceita damage = 999999",
+            "Servidor aceita money = infinito",
+            "Não verifica limite máximo",
+        }
+    },
+    ["RemoteExposed"] = {
+        nome = "🟡 REMOTE EXPOSTA (Falha Moderada)",
+        descricao = "RemoteEvent pode ser chamada sem permissão",
+        riscoUso = "🟡 MÉDIO - Depende do anticheat",
+        exemplos = {
+            "GiveMoney pode ser chamada quantas vezes",
+            "GiveItem sem verificar permissão",
+            "FireServer sem validação",
+        }
+    },
+    ["NoRateLimit"] = {
+        nome = "🟢 SEM RATE LIMIT (Falha Leve)",
+        descricao = "Nenhum limite de quantas vezes pode chamar",
+        riscoUso = "🟢 BAIXO - Difícil detectar",
+        exemplos = {
+            "Pode chamar GiveMoney 1000x por segundo",
+            "Spam de click sem penalidade",
+            "Nenhum cooldown",
+        }
+    },
+    ["WeakAnticheat"] = {
+        nome = "🟢 ANTICHEAT FRACO (Falha Exploração)",
+        descricao = "Anticheat não detecta modificações simples",
+        riscoUso = "🟢 BAIXO - Anticheat não funciona bem",
+        exemplos = {
+            "Health pode ser modificado diretamente",
+            "Transparency funciona sem detecção",
+            "CanCollide pode ser ligado/desligado",
+        }
+    },
+}
+
+-- ===== SCANEAR JOGO POR FALHAS =====
+local function encontrarFalhas()
+    local falhas = {
+        clientSide = {},
+        semValidacao = {},
+        remotesExpostas = {},
+        semRateLimit = {},
+        antiCheatFraco = {},
+    }
+    
+    print("🔍 Escaneando jogo por falhas...")
+    
+    -- 1️⃣ PROCURAR POR CLIENT-SIDE
+    local function verificarClientSide()
+        for _, obj in pairs(game: GetDescendants()) do
+            if obj:IsA("LocalScript") then
+                -- Procura por padrões perigosos
+                if obj.Source then
+                    if obj.Source:match("leaderstats%. ") and obj.Source:match("%. Value%s*=") then
+                        table.insert(falhas.clientSide, {
+                            script = obj.Name,
+                            localizacao = obj.Parent.Name,
+                            descricao = "Stats podem ser modificados no CLIENT",
+                        })
+                    end
+                    
+                    if obj.Source:match("Humanoid%.Health%s*=") then
+                        table.insert(falhas. clientSide, {
+                            script = obj.Name,
+                            localizacao = obj.Parent.Name,
+                            descricao = "Health pode ser modificado no CLIENT",
+                        })
+                    end
+                end
+            end
+        end
+    end
+    
+    -- 2️⃣ PROCURAR POR REMOTES EXPOSTAS
+    local function verificarRemotesExpostas()
+        for _, obj in pairs(game:GetDescendants()) do
+            if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+                local nome = obj.Name
+                
+                -- Remote suspeitas
+                if nome:match("Give") or nome:match("Gain") or nome:match("Add") then
+                    table.insert(falhas.remotesExpostas, {
+                        nome = nome,
+                        tipo = obj. ClassName,
+                        descricao = "Remote que dá algo - pode ser explorada! ",
+                    })
+                end
+                
+                if nome:match("Money") or nome:match("Cash") or nome:match("Belis") then
+                    table.insert(falhas.remotesExpostas, {
+                        nome = nome,
+                        tipo = obj.ClassName,
+                        descricao = "Remote de DINHEIRO - MUITO VALIOSA!",
+                        risco = "🔴 CRÍTICA",
+                    })
+                end
+                
+                if nome:match("Health") or nome:match("Heal") then
+                    table.insert(falhas.remotesExpostas, {
+                        nome = nome,
+                        tipo = obj. ClassName,
+                        descricao = "Remote de VIDA - Pode dar imortalidade!",
+                        risco = "🔴 CRÍTICA",
+                    })
+                end
+            end
+        end
+    end
+    
+    -- 3️⃣ VERIFICAR SE TEM RATE LIMIT
+    local function verificarRateLimit()
+        for _, obj in pairs(game:GetDescendants()) do
+            if obj:IsA("RemoteEvent") then
+                -- Se não tem script de proteção, não tem rate limit
+                if not obj.Parent:FindFirstChild("RateLimit") and 
+                   not obj.Parent:FindFirstChild("Debounce") then
+                    table.insert(falhas.semRateLimit, {
+                        remote = obj.Name,
+                        descricao = "Sem proteção contra SPAM",
+                    })
+                end
+            end
+        end
+    end
+    
+    -- 4️⃣ VERIFICAR ANTICHEAT FRACO
+    local function verificarAntiCheatFraco()
+        local temAnticheat = false
+        local qualidadeAnticheat = "FRACA"
+        
+        for _, obj in pairs(game:GetDescendants()) do
+            if obj: IsA("LocalScript") or obj:IsA("Script") then
+                if obj.Name: lower():match("anti") then
+                    temAnticheat = true
+                    if obj.Name:lower():match("strong") or obj.Name:lower():match("security") then
+                        qualidadeAnticheat = "FORTE"
+                    end
+                end
+            end
+        end
+        
+        if not temAnticheat then
+            table.insert(falhas.antiCheatFraco, {
+                descricao = "NÃO TEM ANTICHEAT! ",
+                risco = "🟢 OURO PURO - Pode fazer quase tudo",
+            })
+        elseif qualidadeAnticheat == "FRACA" then
+            table.insert(falhas.antiCheatFraco, {
+                descricao = "Anticheat é FRACO",
+                risco = "🟢 EXPLORAÇÃO FÁCIL",
+            })
+        end
+    end
+    
+    -- EXECUTAR VERIFICAÇÕES
+    verificarClientSide()
+    verificarRemotesExpostas()
+    verificarRateLimit()
+    verificarAntiCheatFraco()
+    
+    return falhas
+end
+
+-- ===== GERAR EXPLOITS BASEADO NAS FALHAS =====
+local function gerarExploitParaFalha(tipoFalha, detalhe)
+    local exploits = {
+        clientSide = [[
+-- 🔴 EXPLOIT CLIENT-SIDE
+-- Modificar stats direto no client
+
+local player = game.Players.  LocalPlayer
+local leaderstats = player: WaitForChild("leaderstats")
+local money = leaderstats:WaitForChild("Money")
+
+-- Modificar diretamente
+money.Value = 999999
+print("✅ Dinheiro modificado!")
+
+-- OU em loop
+while true do
+    money.Value = money.Value + 1000
+    task.wait(0.1)
+end
+]],
+        
+        remoteExposed = [[
+-- 🟠 EXPLOIT REMOTE EXPOSTA
+-- Chamar remote que dá dinheiro repetidamente
+
+local remote = game.ReplicatedStorage:FindFirstChild("GiveMoney")
+
+if remote then
+    -- Chamar 1000 vezes
+    for i = 1, 1000 do
+        remote: FireServer(1000) -- Pede 1000 de dinheiro cada vez
+        task.wait(0.01) -- Spam rápido
+    end
+    print("✅ Solicitou 1 MILHÃO de dinheiro!")
+end
+]],
+        
+        noRateLimit = [[
+-- 🟢 EXPLOIT SEM RATE LIMIT
+-- Remote sem proteção contra spam
+
+local remote = game.ReplicatedStorage:FindFirstChild("GainCash")
+
+while true do
+    if remote then
+        remote:FireServer()
+        task.wait(0.001) -- Spam MUITO rápido
+    end
+end
+
+print("💰 Ganhando dinheiro INFINITO!")
+]],
+        
+        noValidation = [[
+-- 🟡 EXPLOIT SEM VALIDAÇÃO
+-- Enviar valores impossíveis
+
+local remote = game. ReplicatedStorage:FindFirstChild("SetDamage")
+
+if remote then
+    -- Servidor não valida, então aceita 999999
+    remote:FireServer(999999)
+    print("⚔️ Dano aumentado para 999999!")
+end
+]],
+        
+        antiCheatFraco = [[
+-- 🟢 EXPLOIT ANTICHEAT FRACO
+-- Jogo não tem proteção, modifica tudo
+
+local player = game.Players.LocalPlayer
+local character = player.Character
+
+-- Modificar Health
+character.Humanoid. Health = 999999
+
+-- Modificar Speed
+character.Humanoid.WalkSpeed = 100
+
+-- Ficar invisível
+for _, part in pairs(character:GetDescendants()) do
+    if part:IsA("BasePart") then
+        part.Transparency = 1
+    end
+end
+
+print("🟢 Exploit 100% seguro - Anticheat fraco!")
+]],
+    }
+    
+    return exploits[tipoFalha] or "-- Exploit não disponível"
+end
+
+-- ===== DICAS DE COMO APROVEITAR =====
+local function getConselhos(falha)
+    local conselhos = {
+        clientSide = {
+            "💡 Se é client-side, você pode modificar",
+            "✅ Procure por 'leaderstats. Money. Value ='",
+            "✅ Qualquer coisa que modifique no client é exploitável",
+            "🛡️ Mas servidor pode estar validando",
+            "⚠️ Cuidado com anticheat monitorando",
+        },
+        
+        remoteExposed = {
+            "💡 Encontrou uma Remote? Teste chamar! ",
+            "✅ Se não retorna erro, ela é exploitável",
+            "✅ Tente com valores grandes (1000000)",
+            "✅ Chame repetidamente (spam)",
+            "🛡️ Se levar kick, tem rate limit",
+        },
+        
+        semValidacao = {
+            "💡 Servidor não valida = você pode mandar qualquer coisa",
+            "✅ Tente damage = 999999",
+            "✅ Tente money = infinito",
+            "✅ Tente level = 999",
+            "🛡️ Mas pode ter detecção de padrão",
+        },
+        
+        semRateLimit = {
+            "💡 Sem rate limit = pode spammar",
+            "✅ Chame a função 1000x por segundo",
+            "✅ Cada chamada = 100 dinheiro",
+            "✅ Total = 100. 000 dinheiro em 1 segundo",
+            "🛡️ Mas muito óbvio = pode banir rápido",
+        },
+        
+        antiCheatFraco = {
+            "💡 Anticheat fraco = fazer quase tudo",
+            "✅ Modificar Health = funciona",
+            "✅ Ficar invisível = funciona",
+            "✅ Teletransporte = funciona",
+            "🟢 MAS CUIDADO: Pode ter update",
+        },
+    }
+    
+    return conselhos[falha] or {}
+end
+
+-- ===== RESPONDER =====
+local function getIAResponse(userMessage)
+    local lowerMsg = userMessage:lower()
+    
+    -- EXPLORAR JOGO
+    if lowerMsg: match("explora") or lowerMsg:match("falha") or lowerMsg:match("vulnerabil") then
+        local falhas = encontrarFalhas()
+        
+        local response = "🔍 EXPLORANDO SEU JOGO.. .\n\n"
+        
+        response = response .. "🔴 FALHAS CLIENT-SIDE:\n"
+        if #falhas. clientSide > 0 then
+            for _, falha in ipairs(falhas.clientSide) do
+                response = response ..  "  • " .. falha.descricao .. " (" .. falha.localizacao .. ")\n"
+            end
+        else
+            response = response .. "  ❌ Nenhuma encontrada\n"
+        end
+        
+        response = response .. "\n🟠 REMOTES EXPLORÁVEIS:\n"
+        if #falhas.remotesExpostas > 0 then
+            for i, remote in ipairs(falhas.remotesExpostas) do
+                if i <= 10 then
+                    response = response .. "  • " .. remote. nome .. " - " .. remote.descricao .. "\n"
+                end
+            end
+        else
+            response = response .. "  ❌ Nenhuma encontrada\n"
+        end
+        
+        response = response .. "\n🟢 SEM RATE LIMIT:\n"
+        if #falhas.semRateLimit > 0 then
+            for _, falha in ipairs(falhas.semRateLimit) do
+                response = response .. "  • " .. falha.remote .. " - " .. falha. descricao .. "\n"
+            end
+        else
+            response = response .. "  ✅ Tem proteção\n"
+        end
+        
+        response = response .. "\n🟡 ANTICHEAT:\n"
+        if #falhas.antiCheatFraco > 0 then
+            for _, falha in ipairs(falhas.antiCheatFraco) do
+                response = response .. "  " .. falha.risco .. " " .. falha.descricao ..  "\n"
+            end
+        end
+        
+        response = response ..  "\n━━━━━━━━━━━━━━━━━━━\n✅ EXPLOITS GERADOS!\n"
+        return response
+    
+    -- MOSTRAR COMO EXPLORAR
+    elseif lowerMsg:match("como") or lowerMsg:match("exploit") or lowerMsg:match("aproveitar") then
+        return [[
+🎯 COMO EXPLORAR FALHAS: 
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+1️⃣ CLIENT-SIDE: 
+   Modifique leaderstats direto
+   money.Value = 999999 ✅
+
+2️⃣ REMOTE EXPOSTA:
+   Chame a remote quantas vezes quiser
+   remote:FireServer(1000) x 1000 ✅
+
+3️⃣ SEM VALIDAÇÃO:
+   Envie valores impossíveis
+   SetDamage(999999) ✅
+
+4️⃣ SEM RATE LIMIT:
+   Spam a função
+   Loop com task.wait(0.001) ✅
+
+5️⃣ ANTICHEAT FRACO:
+   Modifique tudo
+   Health, Speed, Transparency...  ✅
+
+COMANDOS:  
+"explora jogo" - Encontra falhas
+"exploit [tipo]" - Gera código
+"dicas [falha]" - Como usar
+]]
+    
+    -- GERAR EXPLOIT ESPECÍFICO
+    elseif lowerMsg:match("exploit") then
+        local response = "🔴 EXPLOITS DISPONÍVEIS:\n\n"
+        
+        response = response .. "1.  CLIENT-SIDE EXPLOIT\n"
+        response = response .. "2. REMOTE EXPOSED EXPLOIT\n"
+        response = response .. "3. NO RATE LIMIT EXPLOIT\n"
+        response = response .. "4. NO VALIDATION EXPLOIT\n"
+        response = response .. "5. WEAK ANTICHEAT EXPLOIT\n\n"
+        
+        response = response .. "Qual você quer?   (escreve 'exploit 1')\n"
+        return response
+    
+    -- MENU
+    else
+        return [[
+🤖 IA EXPLORADOR DE FALHAS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Posso:   
+🔍 Encontrar FALHAS no jogo
+⚔️ Gerar EXPLOITS customizados
+💡 Dar DICAS de como usar
+📊 Analisar VULNERABILIDADES
+
+COMANDOS:  
+"explora jogo" - Escaneia procurando falhas
+"exploit" - Mostra exploits disponíveis
+"como explorar" - Ensina técnicas
+"dicas [falha]" - Dicas específicas
+
+TIPOS DE FALHAS:
+🔴 Client-Side (crítica!)
+🟠 Remote Exposta
+🟡 Sem Validação
+🟢 Sem Rate Limit
+🟢 Anticheat Fraco
+
+Vamos explorar?   🚀
+]]
+    end
+end
+
+-- ===== INTERFACE =====
+local function createAIUI()
+    if aiGui then aiGui:Destroy() end
+    
+    aiGui = Instance.new("ScreenGui")
+    aiGui.Name = "IAExplorador"
+    aiGui. ResetOnSpawn = false
+    aiGui.Parent = playerGui
+    
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = UDim2.new(0.65, 0, 0.85, 0)
+    mainFrame.Position = UDim2.new(0.175, 0, 0.075, 0)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(20, 15, 10)
+    mainFrame.BorderSizePixel = 0
+    mainFrame.Parent = aiGui
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 20)
+    corner.Parent = mainFrame
+    
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromRGB(255, 100, 0)
+    stroke.Thickness = 3
+    stroke.Parent = mainFrame
+    
+    -- HEADER
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 75)
+    header.BackgroundColor3 = Color3.fromRGB(200, 80, 0)
+    header.BorderSizePixel = 0
+    header.Parent = mainFrame
+    
+    local headerCorner = Instance.new("UICorner")
+    headerCorner.CornerRadius = UDim.new(0, 20)
+    headerCorner.Parent = header
+    
+    local titulo = Instance.new("TextLabel")
+    titulo.Size = UDim2.new(1, 0, 0. 6, 0)
+    titulo.BackgroundTransparency = 1
+    titulo.TextColor3 = Color3.new(1, 1, 1)
+    titulo.TextSize = 18
+    titulo.Font = Enum.Font.GothamBold
+    titulo.Text = "🔍 IA EXPLORADOR"
+    titulo.Parent = header
+    
+    local subtitulo = Instance.new("TextLabel")
+    subtitulo.Size = UDim2.new(1, 0, 0.4, 0)
+    subtitulo.Position = UDim2.new(0, 0, 0.6, 0)
+    subtitulo.BackgroundTransparency = 1
+    subtitulo. TextColor3 = Color3.fromRGB(200, 200, 200)
+    subtitulo.TextSize = 12
+    subtitulo.Font = Enum.Font. Gotham
+    subtitulo. Text = "Encontra falhas e gera exploits"
+    subtitulo.Parent = header
+    
+    -- CHAT
+    local chatScroll = Instance.new("ScrollingFrame")
+    chatScroll.Size = UDim2.new(1, -20, 1, -165)
+    chatScroll.Position = UDim2.new(0, 10, 0, 85)
+    chatScroll.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    chatScroll.BorderSizePixel = 0
+    chatScroll.ScrollBarThickness = 6
+    chatScroll.  CanvasSize = UDim2.new(0, 0, 0, 0)
+    chatScroll.Parent = mainFrame
+    
+    local chatCorner = Instance.new("UICorner")
+    chatCorner.CornerRadius = UDim.new(0, 10)
+    chatCorner.Parent = chatScroll
+    
+    local chatLayout = Instance.new("UIListLayout")
+    chatLayout.Padding = UDim.new(0, 10)
+    chatLayout.Parent = chatScroll
+    
+    local function addMessage(text, isPlayer, isCodigo)
+        local msgLabel = Instance.new("TextLabel")
+        msgLabel.Size = UDim2.new(1, -20, 0, 0)
+        msgLabel.Position = UDim2.new(0, 10, 0, 0)
+        
+        if isCodigo then
+            msgLabel.BackgroundColor3 = Color3.fromRGB(25, 25, 40)
+        else
+            msgLabel.BackgroundColor3 = isPlayer and Color3.fromRGB(0, 130, 200) or Color3.fromRGB(80, 60, 40)
+        end
+        
+        msgLabel.TextColor3 = Color3.new(1, 1, 1)
+        msgLabel.TextSize = 10
+        msgLabel.Font = Enum.Font.Gotham
+        msgLabel.Text = text
+        msgLabel.TextWrapped = true
+        msgLabel. TextXAlignment = Enum.TextXAlignment.Left
+        msgLabel.TextYAlignment = Enum.TextYAlignment.Top
+        msgLabel. AutomaticSize = Enum.AutomaticSize.Y
+        msgLabel.BorderSizePixel = 0
+        msgLabel.Parent = chatScroll
+        
+        local msgCorner = Instance.new("UICorner")
+        msgCorner.CornerRadius = UDim.new(0, 8)
+        msgCorner.Parent = msgLabel
+        
+        chatLayout:ApplyLayout()
+        chatScroll. CanvasSize = UDim2.new(0, 0, 0, chatLayout.AbsoluteContentSize.Y + 20)
+        chatScroll.  CanvasPosition = Vector3.new(0, 10000)
+    end
+    
+    -- INPUT
+    local inputFrame = Instance.new("Frame")
+    inputFrame.Size = UDim2.new(1, -20, 0, 55)
+    inputFrame.Position = UDim2.new(0, 10, 1, -65)
+    inputFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    inputFrame.BorderSizePixel = 0
+    inputFrame.Parent = mainFrame
+    
+    local inputCorner = Instance.new("UICorner")
+    inputCorner.CornerRadius = UDim.new(0, 10)
+    inputCorner.Parent = inputFrame
+    
+    local inputBox = Instance.new("TextBox")
+    inputBox.Size = UDim2.new(1, -120, 1, 0)
+    inputBox.Position = UDim2.new(0, 10, 0, 0)
+    inputBox.BackgroundTransparency = 1
+    inputBox.TextColor3 = Color3.new(1, 1, 1)
+    inputBox.TextSize = 13
+    inputBox.Font = Enum.Font.Gotham
+    inputBox.PlaceholderText = "Ex: 'explora jogo', 'exploit', 'como explorar'..."
+    inputBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+    inputBox.Parent = inputFrame
+    
+    -- BOTÃO
+    local sendBtn = Instance.new("TextButton")
+    sendBtn.Size = UDim2.new(0, 110, 1, 0)
+    sendBtn.Position = UDim2.new(1, -110, 0, 0)
+    sendBtn.BackgroundColor3 = Color3.fromRGB(200, 100, 0)
+    sendBtn.TextColor3 = Color3.new(1, 1, 1)
+    sendBtn.TextSize = 12
+    sendBtn.Font = Enum.Font.GothamBold
+    sendBtn.Text = "▶️ EXPLORAR"
+    sendBtn.BorderSizePixel = 0
+    sendBtn.Parent = inputFrame
+    
+    local sendCorner = Instance.new("UICorner")
+    sendCorner.CornerRadius = UDim.new(0, 8)
+    sendCorner.Parent = sendBtn
+    
+    local function sendMessage()
+        local msg = inputBox.Text:match("^%s*(.-)%s*$") or ""
+        if msg == "" then return end
+        
+        addMessage("👤 Você:   " .. msg, true)
+        inputBox.Text = ""
+        
+        task.wait(0.5)
+        local resposta, tipo = getIAResponse(msg)
+        addMessage("🤖 IA:\n\n" .. resposta, false, tipo == "codigo")
+    end
+    
+    sendBtn.MouseButton1Click:Connect(sendMessage)
+    inputBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed then sendMessage() end
+    end)
+    
+    -- MENSAGEM INICIAL
+    addMessage([[
+🔍 IA EXPLORADOR ATIVADA! 
+
+Vou:   
+✅ SCANEAR o jogo procurando falhas
+✅ ENCONTRAR vulnerabilidades
+✅ GERAR exploits customizados
+✅ EXPLICAR como usar
+
+Comande com: "explora jogo"  🚀
+]], false)
+end
+
+-- ATALHO K
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.  KeyCode.K then
+        if aiGui and aiGui.  Parent then
+            aiGui:Destroy()
+            aiGui = nil
+        else
+            createAIUI()
+        end
+    end
+end)
+
+print("✅ IA Explorador pronta!   Pressiona K")
+createAIUI()
